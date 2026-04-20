@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Facturación SaaS Pro (con logo)</title>
+
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+  body {
+    font-family: 'Segoe UI', Arial;
+    margin:0;
+    background:#eef1f5;
+  }
+
+  header {
+    background:#0f172a;
+    color:white;
+    padding:18px;
+    text-align:center;
+    font-size:20px;
+    font-weight:600;
+  }
+
+  .container {
+    max-width:1000px;
+    margin:auto;
+    padding:20px;
+  }
+
+  .card {
+    background:white;
+    padding:25px;
+    border-radius:16px;
+    margin-bottom:20px;
+    box-shadow:0 8px 25px rgba(0,0,0,0.05);
+  }
+
+  h2 {
+    margin-bottom:10px;
+  }
+
+  input {
+    width:100%;
+    padding:12px;
+    margin:8px 0;
+    border:1px solid #ddd;
+    border-radius:8px;
+    font-size:14px;
+  }
+
+  button {
+    padding:12px;
+    margin-top:10px;
+    width:100%;
+    border:none;
+    border-radius:8px;
+    background:#2563eb;
+    color:white;
+    cursor:pointer;
+    font-weight:600;
+    transition:0.2s;
+  }
+
+  button:hover {
+    background:#1d4ed8;
+  }
+
+  .hidden {
+    display:none;
+  }
+
+  #items div {
+    display:flex;
+    gap:10px;
+  }
+
+  #items input {
+    flex:1;
+  }
+
+  #list div {
+    border-bottom:1px solid #eee;
+    padding:10px 0;
+  }
+
+  #list button {
+    width:auto;
+    margin-right:5px;
+    padding:6px 10px;
+    font-size:12px;
+  }
+
+  #total {
+    background:#f1f5f9;
+    padding:10px;
+    border-radius:8px;
+    font-size:14px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Facturación SaaS</h1>
+</header>
+
+<div class="container">
+
+<div id="auth" class="card">
+  <h2>Acceso</h2>
+  <input id="email" placeholder="Email">
+  <input id="password" type="password" placeholder="Password">
+  <button onclick="register()">Crear cuenta</button>
+  <button onclick="login()">Entrar</button>
+</div>
+
+<div id="app" class="hidden">
+
+<div class="card">
+  <h2>Nueva Factura</h2>
+
+  <input id="company" placeholder="Empresa">
+  <input id="client" placeholder="Cliente">
+  <input id="number" placeholder="Número automático">
+  <input id="date" type="date">
+
+  <label>Logo:</label>
+  <input type="file" id="logo" accept="image/*">
+
+  <div id="items"></div>
+  <button onclick="addItem()">+ Añadir línea</button>
+
+  <h3 id="total">Total: €0</h3>
+
+  <button onclick="saveInvoice()">Guardar factura</button>
+  <button onclick="logout()">Cerrar sesión</button>
+</div>
+
+<div class="card">
+  <h2>Facturas</h2>
+  <div id="list"></div>
+</div>
+
+</div>
+
+</div>
+
+<script>
+// LOGIN
+window.register = ()=> firebase.auth().createUserWithEmailAndPassword(email.value,password.value).catch(e=>alert(e.message));
+window.login = ()=> firebase.auth().signInWithEmailAndPassword(email.value,password.value).catch(e=>alert(e.message));
+
+// FIREBASE
+const firebaseConfig = {
+  apiKey: "AIzaSyDYOqTfNQNuueNp8s5tPPcDMqIRBrsoyXs",
+  authDomain: "autofacturtaxi-656c0.firebaseapp.com",
+  projectId: "autofacturtaxi-656c0",
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+let user=null;
+let items=[];
+let logoBase64=null;
+
+// CAPTURAR LOGO
+document.getElementById('logo').addEventListener('change', function(e){
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = function(){ logoBase64 = reader.result; };
+  reader.readAsDataURL(file);
+});
+
+// SESION
+auth.onAuthStateChanged(u=>{
+  if(u){
+    user=u;
+    document.getElementById('auth').classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+    autoNumber();
+    loadInvoices();
+  } else {
+    document.getElementById('auth').classList.remove('hidden');
+    document.getElementById('app').classList.add('hidden');
+  }
+});
+
+function logout(){ auth.signOut(); }
+
+// NUMERACION AUTOMATICA
+async function autoNumber(){
+  const snap = await db.collection('users').doc(user.uid).collection('invoices').get();
+  document.getElementById('number').value = 'F-' + (snap.size + 1);
+}
+
+// ITEMS
+function addItem(){
+  let i=items.length;
+  items.push({name:'',price:0});
+
+  let div=document.createElement('div');
+  div.innerHTML=`
+    <input placeholder="Concepto" onchange="updateItem(${i},'name',this.value)">
+    <input type="number" placeholder="Precio" onchange="updateItem(${i},'price',this.value)">
+  `;
+  document.getElementById('items').appendChild(div);
+}
+
+function updateItem(i,f,v){ items[i][f]=f==='price'?Number(v):v; calc(); }
+
+function calc(){
+  let total = items.reduce((s,i)=>s+i.price,0);
+  let base = total / 1.21;
+  let iva = total - base;
+
+  document.getElementById('total').innerText =
+    `Base: €${base.toFixed(2)} | IVA: €${iva.toFixed(2)} | Total: €${total.toFixed(2)}`;
+}
+
+// GUARDAR
+async function saveInvoice(){
+
+  let total = items.reduce((s,i)=>s+i.price,0);
+  let base = total / 1.21;
+  let iva = total - base;
+
+  const data = {
+    company: document.getElementById('company').value,
+    client: document.getElementById('client').value,
+    number: document.getElementById('number').value,
+    date: document.getElementById('date').value,
+    items,
+    total,
+    base,
+    iva,
+    logo: logoBase64
+  };
+
+  try {
+    await db.collection('users')
+      .doc(user.uid)
+      .collection('invoices')
+      .add(data);
+
+    items = [];
+    document.getElementById('items').innerHTML = '';
+
+    loadInvoices();
+
+  } catch(e){
+    alert("Error al guardar: " + e.message);
+    console.error(e);
+  }
+}
+
+// LISTA
+async function loadInvoices(){
+  const list = document.getElementById('list');
+  list.innerHTML='';
+  const snap=await db.collection('users').doc(user.uid).collection('invoices').get();
+
+  snap.forEach(d=>{
+    let inv=d.data();
+    let div=document.createElement('div');
+    div.innerHTML=`
+      <b>${inv.number}</b> - ${inv.client}<br>
+      €${inv.total.toFixed(2)}
+      <button onclick='pdf(${JSON.stringify(inv)})'>PDF</button>
+      <button onclick='deleteInvoice("${d.id}")'>Eliminar</button>
+    `;
+    list.appendChild(div);
+  });
+}
+
+// BORRAR FACTURA
+async function deleteInvoice(id){
+  if(!confirm('¿Eliminar esta factura?')) return;
+
+  await db.collection('users')
+    .doc(user.uid)
+    .collection('invoices')
+    .doc(id)
+    .delete();
+
+  loadInvoices();
+}
+
+// PDF CON LOGO
+function pdf(inv){
+  const { jsPDF } = window.jspdf;
+  const doc=new jsPDF();
+
+  if(inv.logo){
+    doc.addImage(inv.logo,'PNG',10,10,40,20);
+  }
+
+  doc.setFontSize(16);
+  doc.text(inv.company||'Empresa',60,15);
+
+  doc.setFontSize(10);
+  doc.text(`Factura: ${inv.number}`,10,40);
+  doc.text(`Cliente: ${inv.client}`,10,46);
+
+  let y=60;
+  inv.items.forEach(i=>{
+    doc.text(i.name,10,y);
+    doc.text(`€${i.price}`,150,y);y+=6;
+  });
+
+  doc.text(`Base: €${inv.base.toFixed(2)}`, 10, y+10);
+  doc.text(`IVA (21%): €${inv.iva.toFixed(2)}`, 10, y+16);
+  doc.text(`TOTAL: €${inv.total.toFixed(2)}`, 10, y+22);
+  doc.save(inv.number+'.pdf');
+}
+
+// SERVICE WORKER
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js');}
+</script>
+
+</body>
+</html>
